@@ -95,12 +95,12 @@ public class HrService {
     // ---- onboarding ----
 
     @Transactional(readOnly = true)
-    public List<Checklist> checklists(UUID employeeId) { owned(employeeId); return checklists.findByEmployeeId(employeeId); }
+    public List<Checklist> checklists(UUID employeeId) { ownedForTeam(employeeId); return checklists.findByEmployeeId(employeeId); }
 
     /** Ticking records who and when; items cannot be un-ticked (add a new item/addendum instead) so the trail stays honest. */
     @Transactional
     public Checklist tick(UUID employeeId, UUID itemId) {
-        owned(employeeId);
+        ownedForTeam(employeeId);
         var c = checklists.findByEmployeeId(employeeId).stream().filter(x -> x.getItems().stream().anyMatch(i -> i.getId().equals(itemId))).findFirst()
                 .orElseThrow(() -> ApiException.notFound("Checklist item", itemId));
         var item = c.getItems().stream().filter(i -> i.getId().equals(itemId)).findFirst().orElseThrow();
@@ -157,7 +157,7 @@ public class HrService {
     }
 
     @Transactional(readOnly = true)
-    public List<AssetAssignment> custody(UUID employeeId) { owned(employeeId); return assignments.findByEmployeeIdOrderByAssignedAtDesc(employeeId); }
+    public List<AssetAssignment> custody(UUID employeeId) { ownedForTeam(employeeId); return assignments.findByEmployeeIdOrderByAssignedAtDesc(employeeId); }
 
     @Transactional
     public Employee startOffboarding(UUID id) {
@@ -217,6 +217,19 @@ public class HrService {
             x.setName(a.name()); x.setAmount(a.amount()); x.setTaxable(a.taxable());
             e.getAllowances().add(x);
         }
+    }
+
+    /**
+     * HR managers and auditors may see any employee of the facility. A line manager only their own direct reports
+     * (the same rule the employee list applies); anyone else's employee reads as not found.
+     */
+    private Employee ownedForTeam(UUID id) {
+        var e = owned(id);
+        var me = CurrentUser.require();
+        if (me.hasAny(Role.HR_MANAGER, Role.AUDITOR)) return e;
+        var mine = employees.findByFacilityIdAndUserId(facility(), me.id()).map(Employee::getId).orElse(null);
+        if (mine == null || !mine.equals(e.getLineManagerId())) throw ApiException.notFound("Employee", id);
+        return e;
     }
 
     private Employee owned(UUID id) {

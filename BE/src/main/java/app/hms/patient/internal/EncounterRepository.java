@@ -14,6 +14,17 @@ public interface EncounterRepository extends JpaRepository<Encounter, UUID> {
     record QueueRow(UUID encounterId, UUID patientId, String mrn, String givenName, String familyName, short priority,
                     Encounter.Status status, Instant startedAt, UUID wardId, String chiefComplaint) {}
 
+    record Handled(UUID patientId, long visits, Instant lastAt) {}
+
+    /** Patients a practitioner has personally handled (opened or started the encounter), for the "my patients" view. */
+    @Query("""
+            select new app.hms.patient.internal.EncounterRepository$Handled(e.patientId, count(e), max(e.startedAt))
+            from Encounter e
+            where e.practitionerId = :practitionerId and e.facilityId = :facilityId
+            group by e.patientId
+            """)
+    java.util.List<Handled> handledBy(@Param("practitionerId") UUID practitionerId, @Param("facilityId") UUID facilityId);
+
     @Query("""
             select new app.hms.patient.internal.EncounterRepository$QueueRow(e.id, p.id, p.mrn, p.givenName, p.familyName,
                    e.priority, e.status, e.startedAt, e.wardId, e.chiefComplaint)

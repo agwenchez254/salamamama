@@ -9,7 +9,10 @@ import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 
 /**
@@ -23,6 +26,27 @@ public class FieldCipher {
     private static FieldCipher instance;
     private final SecretKeySpec dataKey;
     private final SecretKeySpec indexKey;
+
+    /** Public development keys. They are accepted only when the dev, test or local profile is active. */
+    static final String DEV_DATA_KEY = "ZGV2LW9ubHktMzItYnl0ZS1rZXktZm9yLWhtcyEhISE=";
+    static final String DEV_INDEX_KEY = "ZGV2LW9ubHktYmxpbmQtaW5kZXgta2V5LWhtcy0hISE=";
+
+    /** Spring uses this one: it refuses to start with a missing key, or a known public dev key outside dev/test/local. */
+    @Autowired
+    public FieldCipher(@Value("${hms.crypto.data-key:}") String dataKeyB64,
+                       @Value("${hms.crypto.blind-index-key:}") String indexKeyB64,
+                       Environment env) {
+        this(checked(dataKeyB64, "hms.crypto.data-key (HMS_DATA_KEY)", DEV_DATA_KEY, env),
+             checked(indexKeyB64, "hms.crypto.blind-index-key (HMS_BLIND_INDEX_KEY)", DEV_INDEX_KEY, env));
+    }
+
+    private static String checked(String value, String name, String devValue, Environment env) {
+        if (value == null || value.isBlank()) throw new IllegalStateException(name + " is required: set it to base64 of 32 random bytes");
+        if (devValue.equals(value) && !env.acceptsProfiles(Profiles.of("dev", "test", "local"))) {
+            throw new IllegalStateException(name + " is the public development key; set a real secret key outside the dev, test and local profiles");
+        }
+        return value;
+    }
 
     public FieldCipher(@Value("${hms.crypto.data-key}") String dataKeyB64,
                        @Value("${hms.crypto.blind-index-key}") String indexKeyB64) {

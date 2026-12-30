@@ -148,7 +148,14 @@ public class BillingService {
         entitlements.require(Feature.ETIMS_SHA_CONNECTOR);
         var inv = load(invoiceId);
         var existing = claims.findByIdempotencyKey(idempotencyKey);
-        if (existing.isPresent()) return existing.get();
+        if (existing.isPresent()) {
+            // A key is only a replay when it names the same invoice and payer; otherwise it must not reveal another claim.
+            var e = existing.get();
+            if (!e.getInvoiceId().equals(invoiceId) || !e.getPayer().equals(payer)) {
+                throw ApiException.conflict("idempotency-mismatch", "This Idempotency-Key was already used for a different request");
+            }
+            return e;
+        }
         if (inv.getStatus() != Invoice.Status.ISSUED) throw ApiException.conflict("bad-state", "Only issued invoices can be claimed");
         if (!patients.hasActiveConsent(inv.getPatientId(), "BILLING_PAYER")) {
             throw ApiException.forbidden("consent-required", "No active consent to share billing data with payers");
@@ -170,9 +177,11 @@ public class BillingService {
     @Transactional
     public Claim applyClaimResponse(UUID claimId, Claim.Status status, String rejectionReason) {
         var c = claims.findById(claimId).orElseThrow(() -> ApiException.notFound("Claim", claimId));
+        var inv = load(c.getInvoiceId()); // facility and patient-access check: 404/403 for another facility's claim
         c.moveTo(status);
         c.setRespondedAt(Instant.now());
         if (status == Claim.Status.REJECTED) c.setRejectionReason(rejectionReason);
+        audit.event("CLAIM_RESPONSE", "Claim").resource(c.getId()).patient(inv.getPatientId()).reason("status=" + status).commit();
         return c;
     }
 

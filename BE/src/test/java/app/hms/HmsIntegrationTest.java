@@ -117,7 +117,11 @@ class HmsIntegrationTest {
         assertThat(call("POST", "/api/v1/payroll/rule-sets/" + ruleId + "/attest", prep, Map.of("evidence", "Verified against notices 2026"), null)
                 .getResponse().getStatus()).isEqualTo(403);   // preparers cannot attest
         assertThat(call("POST", "/api/v1/payroll/rule-sets/" + ruleId + "/attest", fin, Map.of("evidence", "Verified against KRA/NSSF/SHA notices 2026"), null)
+                .getResponse().getStatus()).isEqualTo(403);   // statutory rules are platform-wide: a facility finance approver cannot attest
+        assertThat(call("POST", "/api/v1/payroll/rule-sets/" + ruleId + "/attest", admin, Map.of("evidence", "Verified against KRA/NSSF/SHA notices 2026"), null)
                 .getResponse().getStatus()).isEqualTo(200);
+        assertThat(call("POST", "/api/v1/payroll/rule-sets/" + ruleId + "/attest", admin, Map.of("evidence", "Verified again, second time"), null)
+                .getResponse().getStatus()).isEqualTo(409);   // already attested
 
         String key = "pay-" + no;
         var created = call("POST", "/api/v1/payroll/batches", prep, Map.of("period", "2026-03"), key);
@@ -272,5 +276,237 @@ class HmsIntegrationTest {
         token("nurse");
         assertThat(call("GET", "/api/v1/audit", token("nurse"), null, null).getResponse().getStatus()).isEqualTo(403);
         assertThat(call("GET", "/api/v1/audit", token("admin"), null, null).getResponse().getStatus()).isEqualTo(200);
+    }
+
+    // ---------- duty roster, patient self-booking, clinician views ----------
+
+    static final java.time.ZoneId NAIROBI = java.time.ZoneId.of("Africa/Nairobi");
+    static final String OBGYN = "00000000-0000-0000-0000-0000000000c2";
+    static final String MIDWIFE = "00000000-0000-0000-0000-0000000000c3";
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    /** First Monday to Friday on or after today plus the given number of days, in the roster zone. */
+    static java.time.LocalDate weekday(int plusDays) {
+        var d = java.time.LocalDate.now(NAIROBI).plusDays(plusDays);
+        while (d.getDayOfWeek().getValue() > 5) d = d.plusDays(1);
+        return d;
+    }
+
+    static String at(java.time.LocalDate d, int hour, int minute) {
+        return d.atTime(hour, minute).atZone(NAIROBI).toInstant().toString();
+    }
+
+    @Test
+    void adminManagesShiftsAndOverlapsAreRefused() throws Exception {
+        String admin = token("admin");
+        // 7 = Sunday: the seed has no Sunday shifts for the midwife, so this is a clean window.
+        var made = call("POST", "/api/v1/roster/shifts", admin, Map.of("userId", MIDWIFE, "dayOfWeek", 7, "startTime", "09:00", "endTime", "12:00"), null);
+        assertThat(made.getResponse().getStatus()).isEqualTo(201);
+        var shift = node(made);
+        assertThat(shift.get("startTime").asString()).isEqualTo("09:00");
+        assertThat(shift.get("role").asString()).isEqualTo("MIDWIFE");
+
+        assertThat(call("POST", "/api/v1/roster/shifts", admin, Map.of("userId", MIDWIFE, "dayOfWeek", 7, "startTime", "11:00", "endTime", "13:00"), null)
+                .getResponse().getStatus()).isEqualTo(409);
+        assertThat(call("POST", "/api/v1/roster/shifts", admin, Map.of("userId", MIDWIFE, "dayOfWeek", 7, "startTime", "13:00", "endTime", "12:30"), null)
+                .getResponse().getStatus()).isEqualTo(422);
+        // a receptionist can read the roster but not change it
+        assertThat(call("GET", "/api/v1/roster/shifts", token("reception"), null, null).getResponse().getStatus()).isEqualTo(200);
+        assertThat(call("POST", "/api/v1/roster/shifts", token("reception"), Map.of("userId", MIDWIFE, "dayOfWeek", 7, "startTime", "13:00", "endTime", "14:00"), null)
+                .getResponse().getStatus()).isEqualTo(403);
+        // billing staff cannot even read it
+        assertThat(call("GET", "/api/v1/roster/shifts", token("billing"), null, null).getResponse().getStatus()).isEqualTo(403);
+        // only clinical staff can be rostered
+        assertThat(call("POST", "/api/v1/roster/shifts", admin, Map.of("userId", "00000000-0000-0000-0000-0000000000c6", "dayOfWeek", 7, "startTime", "13:00", "endTime", "14:00"), null)
+                .getResponse().getStatus()).isEqualTo(404);
+
+        assertThat(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/roster/shifts/" + shift.get("id").asString())
+                .header("Authorization", "Bearer " + admin)).andReturn().getResponse().getStatus()).isEqualTo(204);
+    }
+
+    @Test
+    void anotherFacilitysAdminSeesNoRosterRowsAndCannotTouchThem() throws Exception {
+        String name = "admin-f2-" + System.nanoTime();
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO app_user (id, username, password_hash, full_name, email, facility_id) VALUES (?, ?, crypt('ChangeMe!123', gen_salt('bf', 10)), 'Facility Two Admin', ?, '00000000-0000-0000-0000-0000000000f2')",
+                id, name, name + "@demo.hms");
+        jdbc.update("INSERT INTO user_role (user_id, role) VALUES (?, 'ADMIN')", id);
+        String other = token(name);
+        assertThat(node(call("GET", "/api/v1/roster/shifts", other, null, null)).size()).isZero();
+        assertThat(node(call("GET", "/api/v1/roster/on-duty?date=" + weekday(1), other, null, null)).size()).isZero();
+        // facility 1's doctor looks like a stranger to them
+        assertThat(call("POST", "/api/v1/roster/shifts", other, Map.of("userId", OBGYN, "dayOfWeek", 7, "startTime", "09:00", "endTime", "10:00"), null)
+                .getResponse().getStatus()).isEqualTo(404);
+        assertThat(call("GET", "/api/v1/roster/slots?practitionerId=" + OBGYN + "&date=" + weekday(1), other, null, null).getResponse().getStatus()).isEqualTo(404);
+        String f1Shift = node(call("GET", "/api/v1/roster/shifts?userId=" + OBGYN, token("admin"), null, null)).get(0).get("id").asString();
+        assertThat(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/roster/shifts/" + f1Shift)
+                .header("Authorization", "Bearer " + other)).andReturn().getResponse().getStatus()).isEqualTo(404);
+    }
+
+    @Test
+    void onDutyAndSlotsFollowTheRosterAndExcludeBookedAndPastTimes() throws Exception {
+        String reception = token("reception");
+        var date = weekday(3);
+        var duty = node(call("GET", "/api/v1/roster/on-duty?date=" + date, reception, null, null));
+        assertThat(duty.toString()).contains(OBGYN);
+        var window = duty.get(0).get("windows").get(0);
+        assertThat(window.get("start").asString()).isNotBlank();
+
+        var before = node(call("GET", "/api/v1/roster/slots?practitionerId=" + OBGYN + "&date=" + date + "&minutes=30", reception, null, null));
+        // 08:00 to 17:00 in 30 minute steps
+        assertThat(before.size()).isEqualTo(18);
+        assertThat(before.get(0).get("start").asString()).isEqualTo(at(date, 8, 0));
+
+        // booking the 08:00 slot removes exactly that slot
+        var booked = call("POST", "/api/v1/appointments", reception, Map.of("patientId", PATIENT, "practitionerId", OBGYN, "type", "OPD",
+                "startAt", at(date, 8, 0), "endAt", at(date, 8, 30), "reason", "slot test"), null);
+        assertThat(booked.getResponse().getStatus()).isEqualTo(201);
+        var after = node(call("GET", "/api/v1/roster/slots?practitionerId=" + OBGYN + "&date=" + date + "&minutes=30", reception, null, null));
+        assertThat(after.size()).isEqualTo(17);
+        assertThat(after.toString()).doesNotContain(at(date, 8, 0));
+        call("POST", "/api/v1/appointments/" + node(booked).get("id").asString() + "/cancel", reception, null, null);
+
+        // today's slots never start in the past
+        var today = java.time.LocalDate.now(NAIROBI);
+        var todays = node(call("GET", "/api/v1/roster/slots?practitionerId=" + OBGYN + "&date=" + today + "&minutes=30", reception, null, null));
+        for (var s : todays) assertThat(Instant.parse(s.get("start").asString())).isAfterOrEqualTo(Instant.now().minusSeconds(2));
+
+        // an off day removes the doctor from the roster for that date
+        String admin = token("admin");
+        var off = node(call("POST", "/api/v1/roster/off-days", admin, Map.of("userId", MIDWIFE, "offDate", date.toString(), "reason", "Training"), null));
+        assertThat(node(call("GET", "/api/v1/roster/on-duty?date=" + date, reception, null, null)).toString()).doesNotContain(MIDWIFE);
+        assertThat(node(call("GET", "/api/v1/roster/slots?practitionerId=" + MIDWIFE + "&date=" + date, reception, null, null)).size()).isZero();
+        assertThat(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/roster/off-days/" + off.get("id").asString())
+                .header("Authorization", "Bearer " + admin)).andReturn().getResponse().getStatus()).isEqualTo(204);
+        assertThat(node(call("GET", "/api/v1/roster/on-duty?date=" + date, reception, null, null)).toString()).contains(MIDWIFE);
+    }
+
+    @Test
+    void aPatientBooksInsideDutyHoursAndOnlyForHerself() throws Exception {
+        String mother = token("mother");
+        var date = weekday(10);
+        // the doctors on duty are visible to her
+        assertThat(call("GET", "/api/v1/roster/on-duty?date=" + date, mother, null, null).getResponse().getStatus()).isEqualTo(200);
+
+        // outside the 08:00 to 17:00 shift, and straddling its end
+        assertThat(call("POST", "/api/v1/my/appointments", mother, Map.of("practitionerId", OBGYN, "start", at(date, 18, 0)), null).getResponse().getStatus()).isEqualTo(422);
+        assertThat(call("POST", "/api/v1/my/appointments", mother, Map.of("practitionerId", OBGYN, "start", at(date, 16, 45), "end", at(date, 17, 15)), null).getResponse().getStatus()).isEqualTo(422);
+        // a weekend: the obgyn has no shift
+        var saturday = date.plusDays(6 - date.getDayOfWeek().getValue() + 7);
+        assertThat(call("POST", "/api/v1/my/appointments", mother, Map.of("practitionerId", OBGYN, "start", at(saturday, 10, 0)), null).getResponse().getStatus()).isEqualTo(422);
+
+        var ok = call("POST", "/api/v1/my/appointments", mother, Map.of("practitionerId", OBGYN, "start", at(date, 10, 0), "type", "ANC", "reason", "First visit"), null);
+        assertThat(ok.getResponse().getStatus()).isEqualTo(201);
+        var made = node(ok);
+        assertThat(made.get("practitionerName").asString()).isEqualTo("Dr. Njeri Kamau");
+        assertThat(made.get("status").asString()).isEqualTo("BOOKED");
+        assertThat(made.get("endAt").asString()).isEqualTo(at(date, 10, 30));
+
+        // the same slot again is a conflict, and a patient id in the body is ignored (she can only book for herself)
+        assertThat(call("POST", "/api/v1/my/appointments", mother, Map.of("practitionerId", OBGYN, "start", at(date, 10, 0)), null).getResponse().getStatus()).isEqualTo(409);
+        assertThat(node(call("GET", "/api/v1/my/appointments", mother, null, null)).toString()).contains(made.get("id").asString());
+
+        // staff do not use the patient endpoints
+        assertThat(call("GET", "/api/v1/my/appointments", token("reception"), null, null).getResponse().getStatus()).isEqualTo(403);
+
+        // the doctor sees her among the patients booked with them
+        var upcoming = node(call("GET", "/api/v1/my/patients?scope=upcoming", token("obgyn"), null, null));
+        assertThat(upcoming.toString()).contains(PATIENT);
+        var row = java.util.stream.StreamSupport.stream(upcoming.spliterator(), false).filter(n -> n.get("patientId").asString().equals(PATIENT)).findFirst().orElseThrow();
+        assertThat(row.get("patientName").asString()).isEqualTo("Amina Wanjiru");
+        assertThat(row.has("nextAppointment")).isTrue();
+        // name filter
+        assertThat(node(call("GET", "/api/v1/my/patients?scope=upcoming&q=zzzz", token("obgyn"), null, null)).size()).isZero();
+        assertThat(node(call("GET", "/api/v1/my/patients?scope=upcoming&q=amina", token("obgyn"), null, null)).toString()).contains(PATIENT);
+        // the schedule for that day lists the shift and the appointment
+        var sched = node(call("GET", "/api/v1/my/schedule?date=" + date, token("obgyn"), null, null));
+        assertThat(sched.get("shifts").size()).isEqualTo(1);
+        assertThat(sched.get("appointments").toString()).contains(made.get("id").asString());
+        // a different clinician does not see her
+        assertThat(node(call("GET", "/api/v1/my/patients?scope=upcoming", token("midwife"), null, null)).toString()).doesNotContain(PATIENT);
+        assertThat(call("GET", "/api/v1/my/patients?scope=upcoming", token("reception"), null, null).getResponse().getStatus()).isEqualTo(403);
+
+        // she can cancel her own booked appointment, once
+        assertThat(call("POST", "/api/v1/my/appointments/" + made.get("id").asString() + "/cancel", mother, null, null).getResponse().getStatus()).isEqualTo(200);
+        assertThat(call("POST", "/api/v1/my/appointments/" + made.get("id").asString() + "/cancel", mother, null, null).getResponse().getStatus()).isEqualTo(409);
+    }
+
+    @Test
+    void aPatientCannotCancelSomeoneElsesAppointment() throws Exception {
+        String reception = token("reception");
+        var newPatient = node(call("POST", "/api/v1/patients", reception, Map.of("givenName", "Zawadi", "familyName", "Roster" + System.nanoTime() % 100000,
+                "birthDate", "1998-02-03", "sex", "female"), null));
+        var date = weekday(12);
+        var theirs = node(call("POST", "/api/v1/appointments", reception, Map.of("patientId", newPatient.get("id").asString(), "practitionerId", OBGYN, "type", "OPD",
+                "startAt", at(date, 14, 0), "endAt", at(date, 14, 30)), null));
+        assertThat(call("POST", "/api/v1/my/appointments/" + theirs.get("id").asString() + "/cancel", token("mother"), null, null).getResponse().getStatus()).isEqualTo(404);
+        assertThat(node(call("GET", "/api/v1/my/appointments", token("mother"), null, null)).toString()).doesNotContain(theirs.get("id").asString());
+    }
+
+    // ---------- security regressions ----------
+
+    JsonNode loginTokens(String user) throws Exception {
+        return node(mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"username\":\"" + user + "\",\"password\":\"ChangeMe!123\"}")).andExpect(status().isOk()).andReturn());
+    }
+
+    int refreshStatus(String refreshToken) throws Exception {
+        return mvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON).content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                .andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void logoutNeedsNoAccessTokenAndKillsTheRefreshToken() throws Exception {
+        var t = loginTokens("billing");
+        String refresh = t.get("refreshToken").asString();
+        mvc.perform(post("/api/v1/auth/logout").contentType(MediaType.APPLICATION_JSON).content("{\"refreshToken\":\"" + refresh + "\"}"))
+                .andExpect(status().isNoContent());
+        assertThat(refreshStatus(refresh)).isEqualTo(401);
+        // an unknown token gets the same answer, so logout reveals nothing about token validity
+        mvc.perform(post("/api/v1/auth/logout").contentType(MediaType.APPLICATION_JSON).content("{\"refreshToken\":\"not-a-real-token\"}"))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void replayingARotatedRefreshTokenRevokesEveryLiveSession() throws Exception {
+        var first = loginTokens("reception");
+        String old = first.get("refreshToken").asString();
+        var rotated = node(mvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON).content("{\"refreshToken\":\"" + old + "\"}"))
+                .andExpect(status().isOk()).andReturn());
+        String live = rotated.get("refreshToken").asString();
+        assertThat(refreshStatus(old)).isEqualTo(401);     // replay of the consumed token ...
+        assertThat(refreshStatus(live)).isEqualTo(401);    // ... also kills the session it was rotated into
+    }
+
+    @Test
+    void bankDetailsCannotCarryCsvSeparators() throws Exception {
+        String admin = token("superadmin"), hr = token("hr");
+        call("PUT", "/api/v1/entitlements/facilities/" + F1 + "/HRMS_PAYROLL_ADDON", admin, Map.of("active", true), null);
+        var payload = Map.ofEntries(Map.entry("employeeNo", "CSV" + System.nanoTime() % 100000), Map.entry("fullName", "Csv Test"),
+                Map.entry("hiredOn", "2025-01-15"), Map.entry("payProfile", "WITH_ALLOWANCES"), Map.entry("basicSalary", 50000),
+                Map.entry("bankCode", "01"), Map.entry("bankAccount", "123456\n999,evil"));
+        assertThat(call("POST", "/api/v1/hr/employees", hr, payload, null).getResponse().getStatus()).isEqualTo(422);   // validation failures are 422 here
+    }
+
+    @Test
+    void anotherFacilitysWardIsNotUsable() throws Exception {
+        String foreignWard = "00000000-0000-0000-0000-00000000aaf2";
+        jdbc.update("insert into ward (id, facility_id, code, name, type) values (?::uuid, '00000000-0000-0000-0000-0000000000f2', 'F2W', 'Other ward', 'MATERNITY') on conflict do nothing", foreignWard);
+        String reception = token("reception"), nurse = token("nurse");
+        assertThat(call("GET", "/api/v1/wards/" + foreignWard + "/free-beds", nurse, null, null).getResponse().getStatus()).isEqualTo(404);
+        assertThat(call("POST", "/api/v1/encounters", reception, Map.of("patientId", PATIENT, "encounterClass", "OPD", "wardId", foreignWard), null)
+                .getResponse().getStatus()).isEqualTo(404);
+        // an own-facility ward still works
+        assertThat(call("GET", "/api/v1/wards/00000000-0000-0000-0000-0000000000a2/free-beds", nurse, null, null).getResponse().getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    void breakGlassReviewIsScopedToTheGranteesFacility() throws Exception {
+        String grant = "00000000-0000-0000-0000-00000000bbf2";
+        jdbc.update("insert into break_glass_grant (id, user_id, facility_id, patient_id, justification, expires_at) values (?::uuid, '00000000-0000-0000-0000-0000000000c8', "
+                + "'00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000b1', 'Foreign facility emergency access justification', now() + interval '1 hour') on conflict do nothing", grant);
+        String admin = token("admin");
+        assertThat(node(call("GET", "/api/v1/break-glass/pending-review", admin, null, null)).toString()).doesNotContain(grant);
+        assertThat(call("POST", "/api/v1/break-glass/" + grant + "/review", admin, null, null).getResponse().getStatus()).isEqualTo(404);
     }
 }

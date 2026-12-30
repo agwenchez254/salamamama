@@ -33,8 +33,8 @@ management:
 
 hms:
   security:
-    # HS256 signing key (>= 32 bytes). Override in every non-local environment (use OIDC/JWKS in production).
-    jwt-secret: ${HMS_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+    # HS256 signing key (>= 32 bytes). REQUIRED: there is no default. Set HMS_JWT_SECRET (the dev profile supplies a public dev value).
+    jwt-secret: ${HMS_JWT_SECRET:}
     access-token-ttl: 15m
     refresh-token-ttl: 8h
     max-failed-logins: 5
@@ -42,9 +42,10 @@ hms:
     break-glass-ttl: 30m
     cors-origins: ${HMS_CORS_ORIGINS:http://localhost:4200}
   crypto:
-    # base64 of 32 random bytes (AES-256-GCM). Use a KMS-managed key in production (envelope encryption).
-    data-key: ${HMS_DATA_KEY:ZGV2LW9ubHktMzItYnl0ZS1rZXktZm9yLWhtcyEhISE=}
-    blind-index-key: ${HMS_BLIND_INDEX_KEY:ZGV2LW9ubHktYmxpbmQtaW5kZXgta2V5LWhtcy0hISE=}
+    # base64 of 32 random bytes (AES-256-GCM). REQUIRED: there are no defaults. Set HMS_DATA_KEY and HMS_BLIND_INDEX_KEY
+    # (the dev profile supplies public dev values). Use a KMS-managed key in production (envelope encryption).
+    data-key: ${HMS_DATA_KEY:}
+    blind-index-key: ${HMS_BLIND_INDEX_KEY:}
   maternal:
     epds-threshold: 10
     epds-urgent-threshold: 13

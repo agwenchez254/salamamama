@@ -11,6 +11,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -96,7 +98,7 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
             .referrerPolicy(r -> r.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
             .frameOptions(f -> f.deny()))
         .authorizeHttpRequests(a -> a
-            .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/refresh").permitAll()
+            .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
             .requestMatchers("/actuator/health/**", "/actuator/info").permitAll()
             .anyRequest().authenticated())
         .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtConverter())));
@@ -142,16 +144,27 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
         return source;
     }
 
-    private SecretKey key(SecurityProperties p) {
-        byte[] k = p.jwtSecret().getBytes(StandardCharsets.UTF_8);
+    /** The one value that is public (it ships in application-dev.yml). It must never sign tokens outside dev, test or local runs. */
+    static final String KNOWN_DEV_SECRET = "dev-only-secret-change-me-dev-only-secret-change-me";
+
+    /** Fails startup rather than ever signing tokens with a missing, short or publicly known key. */
+    static SecretKey key(SecurityProperties p, Environment env) {
+        String secret = p.jwtSecret();
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException("hms.security.jwt-secret is not set. Provide HMS_JWT_SECRET (at least 32 random bytes).");
+        }
+        byte[] k = secret.getBytes(StandardCharsets.UTF_8);
         if (k.length < 32) throw new IllegalStateException("hms.security.jwt-secret must be at least 32 bytes");
+        if (KNOWN_DEV_SECRET.equals(secret) && !env.acceptsProfiles(Profiles.of("dev", "test", "local"))) {
+            throw new IllegalStateException("hms.security.jwt-secret is the public development value. Set HMS_JWT_SECRET to a private key outside dev and test.");
+        }
         return new SecretKeySpec(k, "HmacSHA256");
     }
 
-    @Bean JwtEncoder jwtEncoder(SecurityProperties p) { return new NimbusJwtEncoder(new ImmutableSecret<>(key(p))); }
+    @Bean JwtEncoder jwtEncoder(SecurityProperties p, Environment env) { return new NimbusJwtEncoder(new ImmutableSecret<>(key(p, env))); }
 
-    @Bean JwtDecoder jwtDecoder(SecurityProperties p) {
-        return NimbusJwtDecoder.withSecretKey(key(p)).macAlgorithm(MacAlgorithm.HS256).build();
+    @Bean JwtDecoder jwtDecoder(SecurityProperties p, Environment env) {
+        return NimbusJwtDecoder.withSecretKey(key(p, env)).macAlgorithm(MacAlgorithm.HS256).build();
     }
 
     @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(10); }

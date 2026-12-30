@@ -214,6 +214,19 @@ Each visit gets its own encounter, its own queue entry and its own draft invoice
 
 > **Screen:** Appointments (menu). Book with a patient search and a clinician list, then mark **Arrived**, **Complete**, **No-show** or **Cancel**, or **Reschedule**.
 >
+### 6.2a Booking by the patient, against the duty roster
+A mother with a portal account books her own visit: **Book appointment** (role `PATIENT_MOTHER`).
+
+1. She picks a date. Only clinicians **on duty** that day are offered (weekly shifts minus days off, set by an administrator on **Duty roster**).
+2. She picks a clinician. Only **free** slots are offered (booked times are removed).
+3. She picks type and reason and books. The same double-booking rules apply (`409 slot-conflict`). She can cancel her own booked visits, once, and only her own.
+
+**API:** `GET /roster/on-duty?date=`, `GET /roster/slots?practitionerId=&date=`, `POST /my/appointments`, `GET /my/appointments`, `POST /my/appointments/{id}/cancel`. Times use the facility zone (`hms.roster.zone`, default `Africa/Nairobi`).
+Booking by staff on the Appointments screen is **not** limited to roster hours; only patient self-booking is.
+
+### 6.2b What the clinician sees: My patients
+Nurses, midwives and OB/GYNs have **My patients**: a schedule for today (their shift plus booked visits), then tabs **Today**, **Upcoming** and **Previously attended** (patients they handled). The list is searchable by name as they type, and a whole row opens the patient. Clinicians only see patients of their own facility, booked with them or handled by them.
+
 > **Important:** marking an appointment as arrived only changes the appointment's status. **It does not open an encounter.** On the day, reception still checks the patient in (the **Open visit** button on an arrived appointment goes to the patient page) so they join the ward queue. The two records are not linked automatically.
 
 ### 6.3 Seeing a patient's history
@@ -276,11 +289,14 @@ flowchart LR
 | Register, consent, check in | yes | yes | yes | | |
 | Triage, start, admit, close | | yes | yes | | |
 | Book and manage appointments | yes | yes | yes | | |
+| See own booked and past patients (My patients) | | yes | yes | | |
+| Set the duty roster | | | | | yes |
+| Book own visit (mother) | | | | | |
 | Invoices, claims, payment | | | | yes | |
 | eTIMS queue and outage | | | | yes | yes |
 | Audit log | | | | | yes |
 
-The `SUPER_ADMIN` platform role switches modules per facility and has no clinical, billing or HR access.
+The `SUPER_ADMIN` platform role switches modules per facility, verifies the statutory payroll rule sets (they apply to every facility), and has no clinical, billing or HR access. Mothers (`PATIENT_MOTHER`) book and cancel only their own visits.
 
 ---
 
@@ -294,6 +310,11 @@ The `SUPER_ADMIN` platform role switches modules per facility and has no clinica
 - One invoice per encounter, even if the event is delivered twice.
 - Modules a facility has not bought are hidden in the menu and refused by the server.
 - Every access is audited, and the audit log cannot be edited or deleted.
+- A patient can only be booked against a clinician who is on duty and a slot that is free; she can only act on her own appointments.
+- A ward and its beds belong to one facility: another facility's ward reads as not found when opening a visit, admitting or listing free beds.
+- Emergency (break-glass) reviews stay inside the facility of the person who used it, and nobody reviews their own.
+- Sessions: a refresh token works once; replaying it ends every session of that user. Sign-out revokes it on the server.
+- Idempotency keys cannot be reused for a different invoice, payer or patient (`409 idempotency-mismatch`).
 
 ---
 
@@ -301,7 +322,8 @@ The `SUPER_ADMIN` platform role switches modules per facility and has no clinica
 
 | Need | Where |
 |---|---|
-| A mother checking her own care | **My care** (role `PATIENT_MOTHER`, read only): due date, next visit, vaccines, danger signs. |
+| A mother checking her own care | **My care** (role `PATIENT_MOTHER`): due date, next visit, vaccines, danger signs. **Book appointment** lets her book and cancel visits. The home page shows no facility plan to her. |
+| Who is on duty | **Duty roster**: administrators edit weekly shifts and days off, other staff read. |
 | Open a record outside your facility | **Emergency access**: state a reason of at least 20 characters. An administrator reviews each request. |
 | See who accessed what | **Audit log** (administrators): filter by patient, user, break-glass only and dates. |
 
@@ -312,4 +334,5 @@ The `SUPER_ADMIN` platform role switches modules per facility and has no clinica
 - Appointment check-in does not open an encounter.
 - Triage stores priority only, not vitals.
 - No transfer between beds or wards (admitting again is the closest workaround and is untested for that use).
-- The mother's portal does not yet let a mother book or change appointments or message her clinic.
+- A mother can book and cancel but not reschedule, and cannot message her clinic.
+- The roster has weekly shifts and days off only (no swaps or leave approval), and staff booking ignores it.

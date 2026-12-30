@@ -15,6 +15,7 @@ import lombok.Setter;
 public class BreakGlassGrant {
     @Id private UUID id;
     private UUID userId;
+    private UUID facilityId;
     private UUID patientId;
     private String justification;
     private Instant grantedAt = Instant.now();

@@ -53,10 +53,10 @@ class PayrollController {
     }
     record CreateRequest(@NotBlank @Pattern(regexp = "\\d{4}-(0[1-9]|1[0-2])") String period) {}
     record ReasonRequest(@NotBlank String reason) {}
-    record AttestRequest(@NotBlank String evidence) {}
     record StatementRow(@NotBlank String bankRef, @NotNull UUID lineId, @NotBlank @Pattern(regexp = "SETTLED|FAILED") String status, String reason) {}
     record StatementRequest(@NotEmpty @Valid List<StatementRow> rows) {}
-    record BankFixRequest(@NotBlank String bankCode, @NotBlank String account) {}
+    record BankFixRequest(@NotBlank @Pattern(regexp = "[A-Z0-9]{2,10}", message = "Bank code must be 2 to 10 capital letters or digits") String bankCode,
+                          @NotBlank @Pattern(regexp = "[A-Za-z0-9]{5,34}", message = "Account must be 5 to 34 letters or digits, with no spaces or symbols") String account) {}
     record ReleaseRequest(String overrideReason) {}
 
     private final PayrollService payroll;
@@ -66,10 +66,6 @@ class PayrollController {
     @GetMapping("/rule-sets")
     @PreAuthorize("hasAnyRole('PAYROLL_PREPARER','FINANCE_APPROVER','AUDITOR')")
     List<RuleSet> ruleSets() { return payroll.ruleSets(); }
-
-    @PostMapping("/rule-sets/{id}/attest")
-    @PreAuthorize("hasRole('FINANCE_APPROVER')")
-    RuleSet attest(@PathVariable UUID id, @RequestBody @Valid AttestRequest r) { return payroll.attest(id, r.evidence()); }
 
     @GetMapping("/batches")
     @PreAuthorize("hasAnyRole('PAYROLL_PREPARER','FINANCE_APPROVER','AUDITOR')")

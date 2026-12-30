@@ -13,10 +13,10 @@ import { FEATURES, NAV } from './nav';
     <header class="rise mb-8">
       <p class="eyebrow mb-2">{{ today }}</p>
       <h1 class="text-2xl md:text-3xl font-semibold">{{ greeting }}, {{ firstName() }}</h1>
-      <p class="mt-1.5 text-muted-foreground">Here is what you can work on today.</p>
+      <p class="mt-1.5 text-muted-foreground">{{ showPlan() ? 'Here is what you can work on today.' : 'Here is where you can see your care and book visits.' }}</p>
     </header>
 
-    <div class="grid gap-6 lg:grid-cols-[1.7fr_1fr] lg:gap-8 items-start">
+    <div [class]="showPlan() ? 'grid items-start gap-6 lg:grid-cols-[1.7fr_1fr] lg:gap-8' : 'grid items-start gap-6'">
       <section aria-labelledby="ws" class="rise surface overflow-hidden" style="--i:1">
         <h2 id="ws" class="px-5 py-3.5 text-sm font-medium border-b border-border">Your workspace</h2>
         <ul class="divide-y divide-border">
@@ -35,12 +35,13 @@ import { FEATURES, NAV } from './nav';
             <li class="px-6 py-12 text-center">
               <span class="mx-auto mb-3 grid size-11 place-items-center rounded-full bg-muted text-muted-foreground"><i class="ph ph-lock-simple text-xl"></i></span>
               <p class="font-medium">Nothing here yet</p>
-              <p class="mx-auto mt-1 max-w-xs text-sm text-muted-foreground">Your role has no screens in this facility's plan. Ask an administrator to review your access.</p>
+              <p class="mx-auto mt-1 max-w-xs text-sm text-muted-foreground">{{ showPlan() ? "Your role has no screens in this facility's plan. Ask an administrator to review your access." : 'Nothing is available on your account yet. Please ask your clinic for help.' }}</p>
             </li>
           }
         </ul>
       </section>
 
+      @if (showPlan()) {
       <aside aria-labelledby="plan" class="rise" style="--i:2">
         <h2 id="plan" class="eyebrow mb-3">Facility plan</h2>
         <ul class="divide-y divide-border border-y border-border">
@@ -58,6 +59,7 @@ import { FEATURES, NAV } from './nav';
         </ul>
         <p class="mt-3 text-xs text-muted-foreground">Add-ons are switched on by your platform administrator and apply immediately.</p>
       </aside>
+      }
     </div>
   `,
 })
@@ -65,6 +67,8 @@ export class HomePage {
   protected readonly auth = inject(AuthStore);
   protected readonly ent = inject(EntitlementsStore);
   protected readonly features = FEATURES;
+  /** The facility plan is for hospital staff. Patients never see it. */
+  protected readonly showPlan = computed(() => !this.auth.hasAnyRole('PATIENT_MOTHER'));
   protected readonly firstName = computed(() => (this.auth.user()?.fullName ?? '').split(/\s+/)[0]);
   protected readonly items = computed(() => NAV.filter((n) => (!n.feature || this.ent.has(n.feature)) && (!n.roles || this.auth.hasAnyRole(...n.roles))));
   protected readonly greeting = (() => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; })();

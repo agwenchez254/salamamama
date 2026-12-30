@@ -29,6 +29,21 @@ export const routes: Routes = [
         loadComponent: () => import('./features/appointments/appointments').then((m) => m.AppointmentsPage),
       },
       {
+        path: 'roster',
+        canActivate: [featureGuard('CORE_HMS'), roleGuard('ADMIN', 'OB_GYN', 'MIDWIFE', 'NURSE', 'RECEPTIONIST')],
+        loadComponent: () => import('./features/roster/roster').then((m) => m.RosterPage),
+      },
+      {
+        path: 'book',
+        canActivate: [featureGuard('CORE_HMS'), roleGuard('PATIENT_MOTHER')],
+        loadComponent: () => import('./features/booking/book-appointment').then((m) => m.BookAppointmentPage),
+      },
+      {
+        path: 'my-patients',
+        canActivate: [featureGuard('CORE_HMS'), roleGuard('OB_GYN', 'MIDWIFE', 'NURSE')],
+        loadComponent: () => import('./features/my-patients/my-patients').then((m) => m.MyPatientsPage),
+      },
+      {
         path: 'my-care',
         canActivate: [featureGuard('MATERNAL_SALAMAMAMA'), roleGuard('PATIENT_MOTHER')],
         loadComponent: () => import('./features/mother/my-care').then((m) => m.MyCarePage),

@@ -41,10 +41,11 @@ public class PayrollService {
 
     // ---- rule sets ----
 
-    /** A finance approver attests that the statutory parameters match current KRA / NSSF / SHA / Housing Levy notices. */
+    /** A platform super admin attests that the statutory parameters match current KRA / NSSF / SHA / Housing Levy notices. */
     @Transactional
     public RuleSet attest(UUID ruleSetId, String evidence) {
         var r = ruleSets.findById(ruleSetId).orElseThrow(() -> ApiException.notFound("Rule set", ruleSetId));
+        if (r.isVerified()) throw ApiException.conflict("already-attested", "This rule set is already attested; create a new version instead of re-attesting");
         if (evidence == null || evidence.trim().length() < 10) throw ApiException.unprocessable("evidence-required", "Reference the notices verified against");
         r.setVerified(true);
         r.setVerifiedBy(CurrentUser.require().id());
@@ -344,10 +345,17 @@ public class PayrollService {
     static String bankFile(PayrollBatch b) {
         var sb = new StringBuilder("bank_code,account,name,amount,reference,line_id\n");
         for (var l : b.getLines()) {
-            sb.append(nz(l.getBankCode())).append(',').append(nz(l.getBankAccount())).append(',').append(l.getFullName().replace(',', ' ')).append(',')
-                    .append(l.getNet()).append(',').append(l.getEmployeeNo()).append('-').append(l.getPeriod()).append(',').append(l.getId()).append('\n');
+            sb.append(csv(l.getBankCode())).append(',').append(csv(l.getBankAccount())).append(',').append(csv(l.getFullName())).append(',')
+                    .append(l.getNet()).append(',').append(csv(l.getEmployeeNo() + "-" + l.getPeriod())).append(',').append(l.getId()).append('\n');
         }
         return sb.toString();
+    }
+
+    /** RFC 4180 quoting so a value can never add a column or a record. Quote when it holds a comma, quote, CR or LF. */
+    static String csv(String s) {
+        String v = nz(s);
+        if (v.indexOf(',') < 0 && v.indexOf('"') < 0 && v.indexOf('\r') < 0 && v.indexOf('\n') < 0) return v;
+        return '"' + v.replace("\"", "\"\"") + '"';
     }
 
     private static String nz(String s) { return s == null ? "" : s; }

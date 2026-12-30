@@ -1,7 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router } from '@angular/router';
 import { AuthStore } from '../../core/auth.store';
 import { API_BASE } from '../../core/environment';
 import { EmployeeView } from '../../core/models';
@@ -9,7 +9,7 @@ import { EmployeeView } from '../../core/models';
 /** HRMS employees. Bank accounts and full PINs are write-only here: the server masks or omits them on every read. */
 @Component({
   selector: 'ul-employees',
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <h1 class="text-2xl font-semibold mb-4">Employees</h1>
@@ -47,11 +47,12 @@ import { EmployeeView } from '../../core/models';
         </thead>
         <tbody>
           @for (e of rows(); track e.id) {
-            <tr class="border-t border-border">
-              <td class="p-3">{{ e.employeeNo }}</td><th scope="row" class="p-3 font-normal"><a [routerLink]="['/hr/employees', e.id]" class="underline underline-offset-2 hover:text-primary">{{ e.fullName }}</a></th>
-              <td class="p-3">{{ e.jobTitle ?? '—' }}</td><td class="p-3">{{ e.status }}</td>
+            <tr class="clickable border-t border-border" tabindex="0" role="link" [attr.aria-label]="'Open ' + e.fullName"
+                (click)="openEmployee(e.id)" (keydown.enter)="openEmployee(e.id)">
+              <td class="p-3">{{ e.employeeNo }}</td><th scope="row" class="p-3 font-normal">{{ e.fullName }}</th>
+              <td class="p-3">{{ e.jobTitle ?? '-' }}</td><td class="p-3">{{ e.status }}</td>
               <td class="p-3">{{ e.payProfile === 'WITH_ALLOWANCES' ? 'With allowances' : 'Without allowances' }}</td>
-              <td class="p-3">{{ e.kraPinMasked ?? '—' }}</td>
+              <td class="p-3">{{ e.kraPinMasked ?? '-' }}</td>
             </tr>
           } @empty { <tr><td colspan="6" class="p-6 text-center text-muted-foreground">No employees yet.</td></tr> }
         </tbody>
@@ -61,12 +62,15 @@ import { EmployeeView } from '../../core/models';
 })
 export class EmployeesPage implements OnInit {
   private readonly http = inject(HttpClient);
+  private readonly router = inject(Router);
   protected readonly auth = inject(AuthStore);
   readonly rows = signal<EmployeeView[]>([]);
   readonly error = signal<string | null>(null);
   readonly message = signal<string | null>(null);
   f = { employeeNo: '', fullName: '', jobTitle: '', hiredOn: '', basicSalary: null as number | null, payProfile: 'WITH_ALLOWANCES', houseAllowance: null as number | null,
         kraPin: '', bankCode: '', bankAccount: '', userId: '' };
+
+  protected openEmployee(id: string): void { void this.router.navigate(['/hr/employees', id]); }
 
   ngOnInit(): void { this.load(); }
 

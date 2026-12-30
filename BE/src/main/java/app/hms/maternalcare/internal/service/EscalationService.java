@@ -47,7 +47,14 @@ public class EscalationService {
     @Transactional
     public Escalation raise(Cmd c) {
         var existing = escalations.findByIdempotencyKey(c.idempotencyKey());
-        if (existing.isPresent()) return existing.get();
+        if (existing.isPresent()) {
+            // A key is only a replay when it names the same patient and facility; otherwise it must not return (or hide) someone else's alert.
+            var x = existing.get();
+            if (!x.getPatientId().equals(c.patientId()) || !java.util.Objects.equals(x.getFacilityId(), c.facilityId())) {
+                throw ApiException.conflict("idempotency-mismatch", "This Idempotency-Key was already used for a different request");
+            }
+            return x;
+        }
         var e = new Escalation();
         e.setId(UUID.randomUUID());
         e.setPatientId(c.patientId());
@@ -72,7 +79,7 @@ public class EscalationService {
         Set<String> emergent = Set.of("CONVULSION", "HEAVY_BLEEDING", "SUICIDAL_THOUGHTS", "SHORTNESS_OF_BREATH", "UNCONSCIOUS");
         Severity sev = symptoms.stream().anyMatch(emergent::contains) ? Severity.EMERGENT : Severity.URGENT;
         String reason = "Reported: " + String.join(", ", symptoms) + (notes == null || notes.isBlank() ? "" : " — " + notes);
-        return raise(new Cmd(patientId, episodeId, p.facilityId(), Escalation.SourceType.SYMPTOM, null, sev, reason, "sym-" + idempotencyKey));
+        return raise(new Cmd(patientId, episodeId, p.facilityId(), Escalation.SourceType.SYMPTOM, null, sev, reason, "sym-" + patientId + "-" + idempotencyKey));
     }
 
     @Transactional(readOnly = true)

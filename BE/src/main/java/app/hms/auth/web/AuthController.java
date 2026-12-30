@@ -27,11 +27,12 @@ class AuthController {
     AuthService.Tokens refresh(@Valid @RequestBody RefreshRequest r) { return auth.refresh(r.refreshToken()); }
 
     @PostMapping("/logout")
+    @org.springframework.web.bind.annotation.ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
     void logout(@Valid @RequestBody RefreshRequest r) { auth.logout(r.refreshToken()); }
 
     /** Doctors, midwives and nurses of the caller's facility; used to book appointments. */
     @GetMapping("/practitioners")
-    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('RECEPTIONIST','OB_GYN','MIDWIFE','NURSE')")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('ADMIN','RECEPTIONIST','OB_GYN','MIDWIFE','NURSE')")
     java.util.List<AuthService.Practitioner> practitioners() { return auth.practitioners(CurrentUser.require().facilityId()); }
 
     @GetMapping("/me")

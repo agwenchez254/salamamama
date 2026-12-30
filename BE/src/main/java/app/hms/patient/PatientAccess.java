@@ -2,6 +2,7 @@ package app.hms.patient;
 
 import app.hms.patient.internal.AccessPolicy;
 import app.hms.patient.internal.ConsentRepository;
+import app.hms.patient.internal.EncounterRepository;
 import app.hms.patient.internal.Patient;
 import app.hms.patient.internal.PatientRepository;
 import app.hms.shared.web.ApiException;
@@ -16,9 +17,10 @@ public class PatientAccess {
     private final PatientRepository patients;
     private final AccessPolicy policy;
     private final ConsentRepository consents;
+    private final EncounterRepository encounters;
 
-    PatientAccess(PatientRepository patients, AccessPolicy policy, ConsentRepository consents) {
-        this.patients = patients; this.policy = policy; this.consents = consents;
+    PatientAccess(PatientRepository patients, AccessPolicy policy, ConsentRepository consents, EncounterRepository encounters) {
+        this.patients = patients; this.policy = policy; this.consents = consents; this.encounters = encounters;
     }
 
     /** DPA 2019: true when the latest consent record for this purpose is granted and not withdrawn. */
@@ -41,6 +43,12 @@ public class PatientAccess {
     public PatientSummary lookup(UUID patientId) {
         return patients.findById(patientId).map(PatientAccess::toSummary)
                 .orElseThrow(() -> ApiException.notFound("Patient", patientId));
+    }
+
+    /** Patients this practitioner has handled in a facility, with visit count and latest visit (system-level; the caller scopes by facility). */
+    @Transactional(readOnly = true)
+    public java.util.List<HandledVisit> handledBy(UUID practitionerId, UUID facilityId) {
+        return encounters.handledBy(practitionerId, facilityId).stream().map(h -> new HandledVisit(h.patientId(), h.visits(), h.lastAt())).toList();
     }
 
     /** Creates the newborn's MPI record linked to the mother (caller already authorised the mother's chart). */

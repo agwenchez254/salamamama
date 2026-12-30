@@ -1,8 +1,16 @@
 spring:
   flyway:
     locations: classpath:db/migration,classpath:db/seed
+    # Dev seeds are numbered V100+, so every new schema migration is lower than what a dev database already has.
+    out-of-order: true
 logging.level.app.hms: DEBUG
 hms:
+  crypto:
+    # Public development keys. FieldCipher refuses to start with them unless the dev, test or local profile is active.
+    data-key: ${HMS_DATA_KEY:ZGV2LW9ubHktMzItYnl0ZS1rZXktZm9yLWhtcyEhISE=}
+    blind-index-key: ${HMS_BLIND_INDEX_KEY:ZGV2LW9ubHktYmxpbmQtaW5kZXgta2V5LWhtcy0hISE=}
   security:
+    # Public development key. SecurityConfig refuses to start with it unless the dev, test or local profile is active.
+    jwt-secret: ${HMS_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
     # Dev only: the Angular dev server / IDE previews pick arbitrary localhost ports. Production keeps an explicit allowlist (HMS_CORS_ORIGINS).
     cors-origins: http://localhost:*,http://127.0.0.1:*

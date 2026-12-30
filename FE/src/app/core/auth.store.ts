@@ -51,8 +51,14 @@ export class AuthStore {
 
   async logout(): Promise<void> {
     const token = sessionStorage.getItem(REFRESH_KEY);
-    this.clear();
-    if (token) { try { await firstValueFrom(this.http.post(`${API_BASE}/api/v1/auth/logout`, { refreshToken: token })); } catch { /* already signed out locally */ } }
+    // Revoke on the server first, while the access token is still attached. Local sign-out happens either way.
+    try {
+      if (token) await firstValueFrom(this.http.post(`${API_BASE}/api/v1/auth/logout`, { refreshToken: token }));
+    } catch (e) {
+      console.error('Sign-out could not revoke the session on the server; the refresh token stays valid until it expires.', e);
+    } finally {
+      this.clear();
+    }
   }
 
   private apply(t: Tokens): void {

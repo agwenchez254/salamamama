@@ -1,9 +1,11 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { DatePipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, inject, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { RouterLink } from '@angular/router';
-import { catchError, forkJoin, Observable, of } from 'rxjs';
+import { Router } from '@angular/router';
+import { catchError, forkJoin, map, Observable, of } from 'rxjs';
+import { debouncedSearch } from '../../core/debounced-search';
 import { AuthStore } from '../../core/auth.store';
 import { PatientListItem, PatientsApi, problemText } from '../patients/patients.api';
 import { Appointment, AppointmentsApi, AppointmentType, Practitioner } from './appointments.api';
@@ -30,7 +32,7 @@ const toIso = (date: string, time: string) => new Date(`${date}T${time}`).toISOS
 
 @Component({
   selector: 'ul-appointments',
-  imports: [ReactiveFormsModule, RouterLink, DatePipe],
+  imports: [ReactiveFormsModule, DatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mb-1 flex flex-wrap items-center gap-3">
@@ -39,7 +41,7 @@ const toIso = (date: string, time: string) => new Date(`${date}T${time}`).toISOS
         <i class="ph ph-plus" aria-hidden="true"></i> Book appointment
       </button>
     </div>
-    <p class="mb-5 text-sm text-muted-foreground">Booked visits for the dates below. Marking a patient as arrived does not add them to the ward queue; use Open visit to check them in.</p>
+    <p class="mb-5 text-sm text-muted-foreground">Booked visits for the dates below. Marking a patient as arrived does not add them to the ward queue; click an arrived row to open the patient and check them in.</p>
 
     @if (booking()) {
       <section class="surface mb-6 p-5" aria-labelledby="bk">
@@ -54,7 +56,9 @@ const toIso = (date: string, time: string) => new Date(`${date}T${time}`).toISOS
               </p>
             } @else {
               <input id="pq" [formControl]="patientQuery" placeholder="Search by name, MRN or national ID" autocomplete="off" aria-describedby="pq-help" />
-              <p id="pq-help" class="text-xs text-muted-foreground">Type at least 2 characters, then choose a patient.</p>
+              <p id="pq-help" class="text-xs text-muted-foreground">Type at least 2 characters. Matches appear as you type; choose a patient.</p>
+              @if (searching()) { <p class="text-xs text-muted-foreground" role="status">Searching...</p> }
+              @else if (noMatch()) { <p class="text-xs text-muted-foreground" role="status">No patients match "{{ patientQuery.value.trim() }}".</p> }
               @if (results().length) {
                 <ul class="divide-y divide-border rounded-lg border border-border bg-card text-sm" role="listbox" aria-label="Matching patients">
                   @for (r of results(); track r.id) {
@@ -110,7 +114,10 @@ const toIso = (date: string, time: string) => new Date(`${date}T${time}`).toISOS
           <th scope="col" class="p-3">Type</th><th scope="col" class="p-3">Status</th><th scope="col" class="p-3 text-right">Actions</th></tr></thead>
         <tbody>
           @for (a of rows(); track a.id) {
-            <tr class="border-t border-border align-top">
+            <tr class="border-t border-border align-top" [class.clickable]="a.status === 'CHECKED_IN'"
+                [attr.tabindex]="a.status === 'CHECKED_IN' ? 0 : null" [attr.role]="a.status === 'CHECKED_IN' ? 'link' : null"
+                [attr.aria-label]="a.status === 'CHECKED_IN' ? 'Open ' + patientName(a.patientId) : null"
+                (click)="openRow(a, $event)" (keydown.enter)="openRow(a, $event)">
               <td class="p-3 whitespace-nowrap"><span class="num">{{ a.startAt | date: 'EEE d MMM, HH:mm' }}</span></td>
               <th scope="row" class="p-3 font-normal">{{ patientName(a.patientId) }}@if (a.reason) { <span class="block text-xs text-muted-foreground">{{ a.reason }}</span> }</th>
               <td class="p-3">{{ practitionerName(a.practitionerId) }}</td>
@@ -123,7 +130,6 @@ const toIso = (date: string, time: string) => new Date(`${date}T${time}`).toISOS
                   <button type="button" class="ml-1" (click)="move(a, 'no-show')" [disabled]="working() === a.id" [attr.aria-label]="'Mark ' + patientName(a.patientId) + ' as did not attend'">No-show</button>
                   <button type="button" class="ml-1" (click)="move(a, 'cancel')" [disabled]="working() === a.id" [attr.aria-label]="'Cancel appointment for ' + patientName(a.patientId)">Cancel</button>
                 } @else if (a.status === 'CHECKED_IN') {
-                  <a [routerLink]="['/patients', a.patientId]" class="btn">Open visit</a>
                   <button type="button" class="ml-1" (click)="move(a, 'complete')" [disabled]="working() === a.id" [attr.aria-label]="'Complete appointment for ' + patientName(a.patientId)">Complete</button>
                 }
               </td>
@@ -151,6 +157,7 @@ export class AppointmentsPage implements OnInit {
   private readonly api = inject(AppointmentsApi);
   private readonly patientsApi = inject(PatientsApi);
   private readonly announcer = inject(LiveAnnouncer);
+  private readonly router = inject(Router);
   private readonly fb = inject(FormBuilder).nonNullable;
   protected readonly auth = inject(AuthStore);
   protected readonly types = TYPES;
@@ -172,6 +179,8 @@ export class AppointmentsPage implements OnInit {
   readonly bookError = signal<string | null>(null);
   readonly patientQuery = this.fb.control('');
   readonly results = signal<PatientListItem[]>([]);
+  readonly searching = signal(false);
+  readonly noMatch = signal(false);
   readonly chosen = signal<PatientListItem | null>(null);
   readonly patientMissing = signal(false);
   readonly bookForm = this.fb.group({
@@ -182,11 +191,20 @@ export class AppointmentsPage implements OnInit {
   private readonly practitionerNames = computed(() => Object.fromEntries(this.practitioners().map((p) => [p.id, p.fullName])));
 
   constructor() {
-    this.patientQuery.valueChanges.subscribe((q) => {
-      const t = q.trim();
-      if (t.length < 2) { this.results.set([]); return; }
-      this.patientsApi.search(t).subscribe({ next: (r) => this.results.set(r.items), error: () => this.results.set([]) });
-    });
+    debouncedSearch(this.patientQuery.valueChanges, (term) => this.patientsApi.search(term).pipe(map((r) => r.items)))
+      .pipe(takeUntilDestroyed(inject(DestroyRef)))
+      .subscribe((st) => {
+        this.searching.set(st.status === 'loading');
+        this.noMatch.set(st.status === 'done' && st.items.length === 0);
+        this.results.set(st.status === 'done' ? st.items : []);
+      });
+  }
+
+  /** An arrived (checked-in) row opens the patient. Clicks on the row's own buttons are left to those buttons. */
+  protected openRow(a: Appointment, e: Event): void {
+    if (a.status !== 'CHECKED_IN') return;
+    if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) return;
+    void this.router.navigate(['/patients', a.patientId]);
   }
 
   ngOnInit(): void {

@@ -35,6 +35,7 @@ public class EncounterService {
         Patient p = patients.findById(patientId).orElseThrow(() -> ApiException.notFound("Patient", patientId));
         policy.check(p, AccessScope.DEMOGRAPHIC);
         CurrentUser u = CurrentUser.require();
+        if (wardId != null) requireWard(wardId, p.getFacilityId());
         Encounter e = new Encounter();
         e.setId(UUID.randomUUID());
         e.setPatientId(patientId);
@@ -74,6 +75,7 @@ public class EncounterService {
     public Encounter admit(UUID id, UUID wardId, UUID bedId) {
         Encounter e = load(id);
         if (!e.getStatus().isActive()) throw ApiException.conflict("bad-state", "Encounter is not active");
+        requireWard(wardId, e.getFacilityId());
         Bed bed = beds.findById(bedId).orElseThrow(() -> ApiException.notFound("Bed", bedId));
         if (!bed.getWardId().equals(wardId)) throw ApiException.badRequest("bed-ward-mismatch", "Bed is not in that ward");
         e.setEncounterClass(Encounter.EncounterClass.IPD);
@@ -118,5 +120,16 @@ public class EncounterService {
     public List<Ward> wards() { return wards.findByFacilityIdOrderByName(CurrentUser.require().facilityId()); }
 
     @Transactional(readOnly = true)
-    public List<Bed> freeBeds(UUID wardId) { return beds.findFree(wardId); }
+    public List<Bed> freeBeds(UUID wardId) {
+        requireWard(wardId, null);
+        return beds.findFree(wardId);
+    }
+
+    /** A ward must belong to the caller's own facility (and to the encounter's, when given). Another facility's ward reads as not found. */
+    private Ward requireWard(UUID wardId, UUID encounterFacility) {
+        UUID mine = CurrentUser.require().facilityId();
+        return wards.findById(wardId)
+                .filter(w -> mine != null && mine.equals(w.getFacilityId()) && (encounterFacility == null || encounterFacility.equals(w.getFacilityId())))
+                .orElseThrow(() -> ApiException.notFound("Ward", wardId));
+    }
 }

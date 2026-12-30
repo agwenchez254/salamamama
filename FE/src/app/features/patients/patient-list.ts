@@ -1,7 +1,10 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { Subject, map } from 'rxjs';
+import { debouncedSearch } from '../../core/debounced-search';
 import { PatientListItem, PatientsApi, problemText } from './patients.api';
 
 /** Front-desk entry point: find an existing patient first (avoids duplicate records), or register a new one. */
@@ -18,14 +21,13 @@ import { PatientListItem, PatientsApi, problemText } from './patients.api';
       <a routerLink="/patients/new" class="btn bg-primary text-primary-foreground"><i class="ph ph-user-plus" aria-hidden="true"></i> Register patient</a>
     </header>
 
-    <form class="mb-5 flex max-w-xl gap-2" role="search" (ngSubmit)="search()">
-      <label for="q" class="sr-only">Name, MRN or national ID (at least 2 characters)</label>
-      <div class="relative grow">
+    <div class="mb-5 max-w-xl" role="search">
+      <label for="q" class="sr-only">Name, MRN or national ID (at least 2 characters). Results appear as you type.</label>
+      <div class="relative">
         <i class="ph ph-magnifying-glass pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true"></i>
-        <input id="q" name="q" [(ngModel)]="q" placeholder="Name, MRN or national ID" autocomplete="off" class="w-full !pl-9" />
+        <input id="q" name="q" type="search" [ngModel]="q()" (ngModelChange)="type($event)" placeholder="Name, MRN or national ID" autocomplete="off" class="w-full !pl-9" />
       </div>
-      <button type="submit" class="bg-primary text-primary-foreground" [disabled]="busy()">{{ busy() ? 'Searching...' : 'Search' }}</button>
-    </form>
+    </div>
 
     @if (error(); as e) { <p role="alert" class="mb-3 text-sm text-risk-emergent">{{ e }}</p> }
 
@@ -37,7 +39,7 @@ import { PatientListItem, PatientsApi, problemText } from './patients.api';
       <ul class="surface divide-y divide-border overflow-hidden">
         @for (p of results(); track p.id) {
           <li>
-            <a [routerLink]="['/patients', p.id]" class="group flex items-center gap-4 px-5 py-3.5 hover:bg-muted/60">
+            <a [routerLink]="['/patients', p.id]" class="clickable group flex items-center gap-4 px-5 py-3.5 hover:bg-muted/60">
               <span class="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-sm font-semibold text-primary ring-1 ring-border" aria-hidden="true">{{ p.givenName[0] }}{{ p.familyName[0] }}</span>
               <span class="min-w-0 grow">
                 <span class="block font-medium leading-tight">{{ p.givenName }} {{ p.familyName }}</span>
@@ -65,27 +67,30 @@ import { PatientListItem, PatientsApi, problemText } from './patients.api';
 export class PatientListPage {
   private readonly api = inject(PatientsApi);
   private readonly announcer = inject(LiveAnnouncer);
-  q = '';
+  private readonly typed$ = new Subject<string>();
+  readonly q = signal('');
   readonly results = signal<PatientListItem[]>([]);
   readonly searched = signal(false);
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
   readonly lastQuery = signal('');
 
-  search(): void {
-    const term = this.q.trim();
-    if (term.length < 2) { this.error.set('Type at least 2 characters.'); return; }
-    this.error.set(null);
-    this.busy.set(true);
-    this.api.search(term).subscribe({
-      next: (r) => {
-        this.results.set(r.items);
-        this.lastQuery.set(term);
-        this.searched.set(true);
-        this.busy.set(false);
-        void this.announcer.announce(`${r.items.length} patients found`);
-      },
-      error: (e) => { this.busy.set(false); this.error.set(problemText(e, 'Search failed.')); },
-    });
+  constructor() {
+    debouncedSearch(this.typed$, (term) => this.api.search(term).pipe(map((r) => r.items)))
+      .pipe(takeUntilDestroyed(inject(DestroyRef)))
+      .subscribe((st) => {
+        switch (st.status) {
+          case 'idle': this.error.set(null); this.busy.set(false); this.searched.set(false); this.results.set([]); break;
+          case 'short': this.error.set('Type at least 2 characters.'); this.busy.set(false); break;
+          case 'loading': this.error.set(null); this.busy.set(true); break;
+          case 'done':
+            this.results.set(st.items); this.lastQuery.set(st.term); this.searched.set(true); this.busy.set(false);
+            void this.announcer.announce(`${st.items.length} patients found`);
+            break;
+          case 'error': this.busy.set(false); this.error.set(problemText(st.error, 'Search failed.')); break;
+        }
+      });
   }
+
+  type(v: string): void { this.q.set(v); this.typed$.next(v); }
 }

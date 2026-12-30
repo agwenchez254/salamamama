@@ -7,5 +7,5 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface BreakGlassRepository extends JpaRepository<BreakGlassGrant, UUID> {
     boolean existsByUserIdAndPatientIdAndRevokedAtIsNullAndExpiresAtAfter(UUID userId, UUID patientId, Instant now);
-    List<BreakGlassGrant> findByReviewedAtIsNullOrderByGrantedAtDesc();
+    List<BreakGlassGrant> findByFacilityIdAndReviewedAtIsNullOrderByGrantedAtDesc(UUID facilityId);
 }

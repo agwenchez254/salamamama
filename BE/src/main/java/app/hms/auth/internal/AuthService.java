@@ -84,29 +84,29 @@ public class AuthService {
     public Tokens refresh(String rawToken) {
         var stored = refreshTokens.findByTokenHash(sha256(rawToken)).orElseThrow(AuthService::invalid);
         Instant now = Instant.now();
-        if (stored.getRevokedAt() != null) {
-            revokeAll(stored.getUserId(), now);
-            audit.event("REFRESH_REUSE", "User").resource(stored.getUserId()).outcome("DENIED")
-                    .reason("revoked refresh token replayed; all sessions revoked").commit();
-            throw invalid();
-        }
+        if (stored.getRevokedAt() != null) throw reuse(stored.getUserId(), now);
         if (stored.getExpiresAt().isBefore(now)) throw invalid();
         var user = users.findById(stored.getUserId()).orElseThrow(AuthService::invalid);
         if (!user.isEnabled() || user.isLocked(now)) throw invalid();
-        stored.setRevokedAt(now);
+        // Consume atomically: of two concurrent refreshes with the same token, exactly one updates a row; the other is a replay.
+        if (refreshTokens.consume(stored.getId(), now) == 0) throw reuse(stored.getUserId(), now);
         return issue(user);
     }
 
-    @Transactional
-    public void logout(String rawToken) {
-        refreshTokens.findByTokenHash(sha256(rawToken)).ifPresent(t -> { if (t.getRevokedAt() == null) t.setRevokedAt(Instant.now()); });
+    private ApiException reuse(UUID userId, Instant now) {
+        revokeAll(userId, now);
+        audit.event("REFRESH_REUSE", "User").resource(userId).outcome("DENIED")
+                .reason("revoked refresh token replayed; all sessions revoked").commit();
+        return invalid();
     }
 
-    private void revokeAll(UUID userId, Instant now) {
-        refreshTokens.findAll().stream()
-                .filter(t -> t.getUserId().equals(userId) && t.getRevokedAt() == null)
-                .forEach(t -> t.setRevokedAt(now));
+    /** Proof of possession is the refresh token itself, so this works without an access token. Never reveals whether the token was valid. */
+    @Transactional
+    public void logout(String rawToken) {
+        refreshTokens.findByTokenHash(sha256(rawToken)).ifPresent(t -> refreshTokens.consume(t.getId(), Instant.now()));
     }
+
+    private void revokeAll(UUID userId, Instant now) { refreshTokens.revokeAllFor(userId, now); }
 
     private Tokens issue(UserAccount u) {
         Instant now = Instant.now();

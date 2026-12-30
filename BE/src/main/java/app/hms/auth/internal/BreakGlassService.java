@@ -38,6 +38,7 @@ public class BreakGlassService implements BreakGlassQuery {
         var g = new BreakGlassGrant();
         g.setId(UUID.randomUUID());
         g.setUserId(user.id());
+        g.setFacilityId(user.facilityId());
         g.setPatientId(patientId);
         g.setJustification(justification.trim());
         g.setExpiresAt(Instant.now().plus(props.breakGlassTtl()));
@@ -55,12 +56,16 @@ public class BreakGlassService implements BreakGlassQuery {
     }
 
     @Transactional(readOnly = true)
-    public List<BreakGlassGrant> pendingReview() { return repo.findByReviewedAtIsNullOrderByGrantedAtDesc(); }
+    public List<BreakGlassGrant> pendingReview() { return repo.findByFacilityIdAndReviewedAtIsNullOrderByGrantedAtDesc(callerFacility()); }
 
     @Transactional
     public void review(UUID grantId) {
-        var g = repo.findById(grantId).orElseThrow(() -> ApiException.notFound("Break-glass grant", grantId));
-        g.setReviewedBy(CurrentUser.require().id());
+        var me = CurrentUser.require();
+        UUID facility = callerFacility();
+        // Another facility's grant reads as not found.
+        var g = repo.findById(grantId).filter(x -> facility.equals(x.getFacilityId())).orElseThrow(() -> ApiException.notFound("Break-glass grant", grantId));
+        if (g.getUserId().equals(me.id())) throw ApiException.forbidden("self-review", "You cannot review your own emergency access");
+        g.setReviewedBy(me.id());
         g.setReviewedAt(Instant.now());
         audit.event("BREAK_GLASS_REVIEW", "Patient").resource(g.getPatientId()).patient(g.getPatientId()).breakGlass(true).commit();
     }
@@ -68,6 +73,13 @@ public class BreakGlassService implements BreakGlassQuery {
     /** Alert hook: wire to pager/e-mail/SIEM. Runs after commit through the Modulith event registry (retried if it fails). */
     @ApplicationModuleListener
     void on(BreakGlassActivated e) {
-        log.warn("BREAK-GLASS user={} patient={} until={} justification=\"{}\"", e.username(), e.patientId(), e.expiresAt(), e.justification());
+        // The justification is free text from a clinician (it can carry clinical detail or injected line breaks), so it stays in the audit store.
+        log.warn("BREAK-GLASS grant={} user={} patient={} until={}", e.grantId(), e.userId(), e.patientId(), e.expiresAt());
+    }
+
+    private static UUID callerFacility() {
+        var f = CurrentUser.require().facilityId();
+        if (f == null) throw ApiException.badRequest("no-facility", "User is not assigned to a facility");
+        return f;
     }
 }

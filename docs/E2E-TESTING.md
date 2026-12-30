@@ -3,8 +3,8 @@
 Everything below runs locally with the **dev profile** (demo data, never for production).
 Where a step has no screen yet it says **API**: use Swagger UI at http://localhost:5000/swagger-ui.html (log in via `POST /api/v1/auth/login`, copy `accessToken`, click **Authorize**).
 
-> **What is and isn't in the UI today.** Screens exist for: sign-in and home, subscriptions (super admin), ward queue, SalamaMama (find mother, workspace, escalations), invoices, eTIMS queue, employees (list + add), payroll (batches, workbench, my payslips).
-> **API only** (no screen yet): appointments, admitting to a bed, closing an encounter, recording a delivery, immunizations, referrals, onboarding checklists, assets and offboarding, audit log, break-glass, a mother's portal.
+> **Every screen now has a page**, including appointments, admit/discharge, delivery, immunizations, referrals, onboarding/assets/offboarding, audit log, emergency access, the mother's portal, the duty roster, patient self-booking and **My patients**. The one exception is rule-set verification (section 7), which is API only.
+> **Things that apply on every page:** after sign-in the menu opens on **Dashboard**; a footer sits at the bottom of each page; every clickable row or card shows a pointer and a hover tint; searches run as you type (about 300 ms after you stop) with no Search button, except the audit log, which keeps **Apply** because it has several filters. The palette tab on the right edge (see 13) changes the colours.
 
 ## 0. Start the system
 
@@ -101,10 +101,22 @@ Sign in as `midwife`.
 
 ## 4. Mother (`mother`): the mother's portal
 
-1. Sign in as `mother` (needs the SalamaMama module on, and a pregnancy episode opened for her in section 3). The menu shows only **My care**.
+1. Sign in as `mother` (needs the SalamaMama module on, and a pregnancy episode opened for her in section 3). The menu shows **Dashboard**, **My care** and **Book appointment**. The home page has **no Facility plan** box (that is for staff only).
 2. **My care** shows, in plain words: her due date and weeks pregnant, the next visit, antenatal and after-birth visits, and vaccines (*Due*, *Overdue* or *Given*). A box lists danger signs and tells her to go to the nearest facility. There are no raw scores, risk flags or alert details.
 3. Before an episode exists, the page shows a friendly empty message.
-4. **Expected:** she cannot open `/patients`, `/queue`, `/maternal` or `/appointments` (redirected home). **API** `GET /api/v1/maternal/patients/…b1/episodes` → 200 (own record); the same call for another patient id → **403**; any clinical `POST` → **403**.
+4. **Expected:** she cannot open `/patients`, `/queue`, `/maternal`, `/appointments`, `/my-patients` or `/roster` (redirected home). Booking her own visit is covered in section 4a. **API** `GET /api/v1/maternal/patients/…b1/episodes` → 200 (own record); the same call for another patient id → **403**; any clinical `POST` → **403**.
+
+## 4a. Duty roster, patient self-booking and My patients
+
+**Goal:** the administrator sets who is on duty; a mother books against it; a clinician sees the patients booked on their shifts.
+Seeded shifts (Africa/Nairobi time): `obgyn` Mon to Fri 08:00 to 17:00, `midwife` Mon to Sat 07:00 to 15:00, `nurse` Mon to Fri 14:00 to 22:00.
+
+1. Sign in as `admin` → **Duty roster**. Pick a clinician; add a weekly shift (weekday, start, end) or a day off (date, reason). Overlapping shifts on one day (`409 shift-overlap`) and marking the same day off twice are refused. Everyone else with access sees the roster read only.
+2. Sign in as `mother` → **Book appointment**. Choose a date: only clinicians on duty that day are listed. Choose one: only free slots appear (already booked times and days off are removed). Choose type and reason → **Book**. The visit shows under **My appointments**, where **Cancel** works once.
+3. **Expected:** a slot someone else just took → refused (`409`), never a double booking; a time outside the doctor's duty hours → `422 outside-duty-hours`. A date with nobody on duty shows an empty state. **API:** `GET /api/v1/roster/on-duty?date=`, `GET /api/v1/roster/slots?practitionerId=&date=`, `POST /api/v1/my/appointments`; booking for another patient is impossible because the patient comes from the token. Her cancelling someone else's appointment → **404**.
+4. Sign in as `obgyn` → **My patients**. **Today** shows the shift and the patients booked in it; **Upcoming** shows future bookings; **Previously attended** shows patients you handled. Type in the search box: results update by themselves. Click a row to open the patient (no Open button). `midwife` does not see the patient booked with `obgyn`.
+5. **Expected:** `reception` and `mother` get **403** on `GET /api/v1/my/patients`.
+6. Staff booking on the **Appointments** screen is not checked against the roster (only patient self-booking is). The patient picker there is a live search.
 
 ## 5. Billing officer (`billing`): invoices and eTIMS
 
@@ -138,8 +150,8 @@ Sign in as `midwife`.
 
 Needs section 6 steps 2–3 done (two employees with bank details).
 
-1. Sign in as `payprep` → **Payroll**. The rule set shows **Not verified**. **Create batch** for the current month → error: no verified rule set. (As `payprep` there's no Verify button.)
-2. Sign in as `finance` → **Payroll** → enter evidence (e.g. "Checked against KRA, NSSF, SHA notices <date>") → **Verify**. *These seeded figures are placeholders: check them against current notices before attesting anything real.*
+1. Sign in as `payprep` → **Payroll**. The rule set shows **Not verified** and says it is waiting for the platform administrator. **Create batch** for the current month → error: no verified rule set.
+2. Verification is a **platform** action: statutory rules are shared by every facility, so only `superadmin` can do it, and it has **no screen yet**. **API** as `superadmin`: `POST /api/v1/payroll/rule-sets/{id}/attest` with `{"evidence": "Checked against KRA, NSSF, SHA notices <date>"}` (id from `GET /api/v1/payroll/rule-sets` as `payprep`). Expected: `finance` or `payprep` doing the same call → **403**; a second attest of the same set → **409**. *These seeded figures are placeholders: check them against current notices before attesting anything real.*
 3. As `payprep`: **Create batch** → the workbench opens in **DRAFT** with one line per employee. Check a line by hand: gross = basic + allowances (With profile) or basic only (Without profile); net = gross − PAYE − NSSF − SHIF − AHL.
 4. **Lock & generate bank file** → a SHA-256 appears; **Download bank file** → the CSV (one row per employee). **Submit for approval** → PENDING_APPROVAL.
 5. **Maker-checker.** Still as `payprep`: there is no Approve button (and the note says someone else must approve). **API** as `payprep` `POST …/approve` → **403**.
@@ -168,7 +180,7 @@ Needs section 6 steps 2–3 done (two employees with bank details).
 
 1. Sign in as `nurse2` (Sub-County Clinic). **API** `GET /api/v1/maternal/patients/…b1/episodes` → **403** (different facility). The denial itself is recorded in the audit log.
 2. Menu → **Emergency access**: patient ID `00000000-0000-0000-0000-0000000000b1`, reason "Emergency transfer, mother unconscious, needs history" (20 to 1000 characters; the counter shows progress) → a time-limited grant (30 minutes) with its expiry and links to the record.
-3. Repeat step 1 → **200**. As `admin`, **Audit log** with *Break-glass only* shows the activation and the access, flagged with icon and text. As `admin`, **Emergency access** lists the request under the pending review list; **Mark reviewed** clears it. Admin-only.
+3. Repeat step 1 → **200**. As `admin`, **Audit log** with *Break-glass only* shows the activation and the access, flagged with icon and text. As `admin` of the **same facility as the person who broke the glass**, **Emergency access** lists the request under the pending review list; **Mark reviewed** clears it. Admin-only. An admin of another facility does not see it, and `GET`/`POST` on its id → **404**. Nobody can review their own emergency access (→ **403**).
 4. After the grant expires, access is denied again.
 
 ## 11. Security checklist (any role)
@@ -178,20 +190,38 @@ Needs section 6 steps 2–3 done (two employees with bank details).
 - Five wrong passwords → locked (login rejected even with the right password).
 - Bank accounts and PINs never appear in any list response (check the browser's Network tab).
 - Switching the add-on off as `superadmin` (1.4) immediately returns 403 for HR and payroll API calls, regardless of role.
+- Sign out sends the refresh token to the server first, then clears the browser. Afterwards `POST /api/v1/auth/refresh` with that token → **401**. Logout never needs an access token and always answers **204**, even for an unknown token.
+- A refresh token works once. Replaying an already used one → **401** and every other live session of that user is revoked too.
+- The server refuses to start outside the `dev`, `test` and `local` profiles unless `HMS_JWT_SECRET` (at least 32 characters), `HMS_DATA_KEY` and `HMS_BLIND_INDEX_KEY` (each base64 of 32 random bytes) are set. The public development keys are only accepted under those profiles.
+- Payroll CSV safety: bank code must be 2 to 10 capital letters or digits, account 5 to 34 letters or digits; anything else → **422**. The bank file quotes any field that holds a comma, quote or line break.
+- Wards belong to a facility: opening an encounter with, admitting into, or listing free beds of another facility's ward → **404**.
+- Line managers see checklists and custody only for their direct reports; HR managers and auditors see the whole facility.
+- Billing: reusing an `Idempotency-Key` for a different invoice or payer → **409 idempotency-mismatch**; a payer response for another facility's claim → **404**.
+- Symptom escalations: the `Idempotency-Key` is scoped to the patient, and a clash with a different patient → **409 idempotency-mismatch**.
 - The audit log is append-only: an `UPDATE` or `DELETE` on `audit_event` in the database is rejected by a trigger.
 
 ## 12. Automated checks
 
 ```bash
-cd BE && ./mvnw test          # 32 tests: rules, encryption, module boundaries, eTIMS back-off, and 8 integration tests on real PostgreSQL
+cd BE && ./mvnw test          # 43 tests: rules, encryption, module boundaries, eTIMS back-off, and 19 integration tests on real PostgreSQL (Docker must be running)
 cd FE && npx ng build         # compile check (no frontend tests yet)
 ```
 
 The integration tests cover: unauthenticated access, lockout, the HR add-on gate (off → on), the full payroll flow (verify, maker-checker, partial failure, fix, retry, no double-pay, masking), the eTIMS outage and recovery, rejection and manual reconciliation, and audit access control.
-The practitioner list used for booking is covered too. **Not covered by automated tests:** appointment conflicts, the maternal flows in sections 3 and 4, break-glass, DSAR, onboarding/assets, and every frontend screen.
+The duty roster, patient self-booking, My patients, logout and refresh-token replay, bank-detail validation, rule-set attestation by `superadmin` only, cross-facility wards and cross-facility break-glass review are covered too. **Not covered by automated tests:** appointment conflicts for staff booking, the maternal flows in sections 3 and 4, DSAR, onboarding/assets, the line-manager scoping, the billing and escalation idempotency mismatches, and every frontend screen (the frontend has only been compiled, never driven in a browser).
+
+## 13. Look and feel: palette, footer, clickable rows
+
+1. Click the palette tab on the right edge (any role, any page). A dialog offers six **accent** colours (teal, ocean, emerald, violet, rose, graphite) and six **sidebar** styles (soft, midnight, teal, forest, plum, graphite). Pick one: buttons, focus rings and the active menu item change at once. **Use matching sidebar** pairs each accent with its own sidebar; **Reset** returns to teal/soft. The same dialog has a **Mode** section (Light, Dark, System), and a sun/moon button next to Sign out (and in the top bar on a phone) flips between light and dark. The choice is remembered on this device, and *System* follows the operating system. Check that tables, forms, the sidebar and the login page all stay readable in dark.
+2. Reload the page: the choice is remembered (stored in this browser only).
+3. Every page ends with a footer ("Every access to a patient record is audited.").
+4. Hover a row or card that opens something (patients, batches, employees, arrived appointments): it tints and shows a pointer; Enter also opens it from the keyboard (Tab to focus the row). Disabled buttons show a not-allowed cursor. Break-glass keeps two **Open** buttons because they go to two different places.
+5. After sign-in, **Dashboard** is the highlighted menu item and the page you land on; it stays highlighted only on the home page, not on other pages.
 
 ## Known gaps while testing
 
 - The ward queue is empty until an encounter is opened (section 2, step 2).
+- Rule-set attestation has no screen (API only, `superadmin`).
+- The duty roster is weekly shifts and days off only: no swaps, leave approval or overtime.
 - The eTIMS retry back-off starts at 30 seconds and the worker runs on a schedule (`hms.billing.etims.retry-cron`); use **Retry due documents now** to speed it up, but it only attempts documents whose retry time has come.
 - All regulatory figures (PAYE, NSSF, SHIF, housing levy, eTIMS tax classes) and clinical thresholds are unverified placeholders.
