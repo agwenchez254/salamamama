@@ -1,0 +1,60 @@
+spring:
+  application:
+    name: uzimaledger
+  datasource:
+    url: ${HMS_DB_URL:jdbc:postgresql://localhost:5436/hms}
+    username: ${HMS_DB_USER:hms}
+    password: ${HMS_DB_PASSWORD:hms}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  flyway:
+    locations: classpath:db/migration
+  modulith:
+    events:
+      republish-outstanding-events-on-restart: true
+  jackson:
+    default-property-inclusion: non_null
+
+server:
+  port: 5000
+  forward-headers-strategy: framework
+  error:
+    include-message: never
+    include-stacktrace: never
+  # TLS 1.2+/1.3: terminate at the ingress/proxy, or enable server.ssl.* with enabled-protocols: TLSv1.3,TLSv1.2
+
+management:
+  endpoints.web.exposure.include: health,info,modulith
+  endpoint.health.probes.enabled: true
+
+hms:
+  security:
+    # HS256 signing key (>= 32 bytes). Override in every non-local environment (use OIDC/JWKS in production).
+    jwt-secret: ${HMS_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+    access-token-ttl: 15m
+    refresh-token-ttl: 8h
+    max-failed-logins: 5
+    lockout: 15m
+    break-glass-ttl: 30m
+    cors-origins: ${HMS_CORS_ORIGINS:http://localhost:4200}
+  crypto:
+    # base64 of 32 random bytes (AES-256-GCM). Use a KMS-managed key in production (envelope encryption).
+    data-key: ${HMS_DATA_KEY:ZGV2LW9ubHktMzItYnl0ZS1rZXktZm9yLWhtcyEhISE=}
+    blind-index-key: ${HMS_BLIND_INDEX_KEY:ZGV2LW9ubHktYmxpbmQtaW5kZXgta2V5LWhtcy0hISE=}
+  maternal:
+    epds-threshold: 10
+    epds-urgent-threshold: 13
+    overdue-scan-cron: "0 */15 * * * *"
+  billing:
+    currency: KES
+    etims:
+      mode: STUB            # STUB | OSCU | VSCU  (OSCU/VSCU adapters: TODO verify against current KRA spec)
+      max-attempts: 6
+      retry-cron: "0 */2 * * * *"
+
+springdoc:
+  swagger-ui.path: /swagger-ui.html

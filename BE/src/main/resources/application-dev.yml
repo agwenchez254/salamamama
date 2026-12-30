@@ -1,0 +1,8 @@
+spring:
+  flyway:
+    locations: classpath:db/migration,classpath:db/seed
+logging.level.app.hms: DEBUG
+hms:
+  security:
+    # Dev only: the Angular dev server / IDE previews pick arbitrary localhost ports. Production keeps an explicit allowlist (HMS_CORS_ORIGINS).
+    cors-origins: http://localhost:*,http://127.0.0.1:*
